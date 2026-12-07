@@ -1000,54 +1000,119 @@ if st.session_state['rol'] == 'Administrador':
                     p_data = prestamos_vig[prestamos_vig['id'] == p_id].iloc[0]
                     nombre_socio = f"{p_data['nombres']} {p_data['apellidos']}"
                     cedula_socio = p_data['cedula']
+                    saldo_cap = float(p_data['SALDO_CAPITAL'])
                     
                     col_f1, col_f2 = st.columns([1, 2])
-                    with col_f1: fecha_cobro = st.date_input("FECHA DE PAGO", value=get_guayaquil_time().date())
-                    interes_pendiente, meses_transcurridos = calcular_interes_pendiente(p_id, p_data['CAPITAL_ORIGINAL'], p_data['TIPO_CREDITO'], p_data['FECHA_OTORGAMIENTO'], get_guayaquil_time())
-                    with col_f2: st.info(f"📅 **FECHA ORIGINAL DEL CRÉDITO:** {p_data['FECHA_OTORGAMIENTO']} &nbsp;&nbsp;|&nbsp;&nbsp; ⏳ **MESES TRANSCURRIDOS:** {meses_transcurridos} mes(es)")
+                    with col_f1:
+                        fecha_cobro = st.date_input("FECHA DE PAGO", value=get_guayaquil_time().date(), key=f"fcobro_{p_id}")
+                    interes_pendiente, meses_transcurridos = calcular_interes_pendiente(
+                        p_id, p_data['CAPITAL_ORIGINAL'], p_data['TIPO_CREDITO'], p_data['FECHA_OTORGAMIENTO'], fecha_cobro
+                    )
+                    with col_f2:
+                        st.info(f"📅 **FECHA ORIGINAL DEL CRÉDITO:** {p_data['FECHA_OTORGAMIENTO']} &nbsp;&nbsp;|&nbsp;&nbsp; ⏳ **MESES TRANSCURRIDOS:** {meses_transcurridos} mes(es)")
                     
-                    total_deuda = float(p_data['SALDO_CAPITAL']) + float(interes_pendiente)
-                    st.warning(f"💰 **SALDO CAPITAL ACTUAL:** ${p_data['SALDO_CAPITAL']:,.2f} &nbsp;&nbsp;|&nbsp;&nbsp; 📈 **INTERÉS ACUMULADO:** ${interes_pendiente:,.2f}")
-                    st.markdown(f"<div style='background-color: #E2E8F0; padding: 15px; border-radius: 8px; text-align: center; margin-top: 10px; margin-bottom: 20px;'><h2 style='color: #1F4E78; margin: 0;'>DEUDA TOTAL: ${total_deuda:,.2f}</h2><p style='margin: 0; font-size: 13px; color: #555;'>(El sistema destinará el abono primero al interés y el sobrante directo al capital)</p></div>", unsafe_allow_html=True)
+                    total_deuda = saldo_cap + float(interes_pendiente)
+                    st.warning(f"💰 **SALDO CAPITAL ACTUAL:** ${saldo_cap:,.2f} &nbsp;&nbsp;|&nbsp;&nbsp; 📈 **INTERÉS SUGERIDO GENERADO:** ${interes_pendiente:,.2f}")
+                    st.markdown(f"<div style='background-color: #E2E8F0; padding: 15px; border-radius: 8px; text-align: center; margin-top: 10px; margin-bottom: 15px;'><h2 style='color: #1F4E78; margin: 0;'>DEUDA TOTAL CALCULADA: ${total_deuda:,.2f}</h2></div>", unsafe_allow_html=True)
                     
-                    with st.form("form_pago"):
-                        monto_pago = st.number_input("MONTO DEL ABONO O PAGO TOTAL RECIBIDO ($)", min_value=0.01, step=10.0, value=float(total_deuda))
-                        
-                        if st.form_submit_button("REGISTRAR PAGO Y DISTRIBUIR AUTOMÁTICAMENTE", type="primary", use_container_width=True):
-                            if float(monto_pago) > float(total_deuda) + 0.01:
-                                st.error(f"❌ El monto ingresado (${monto_pago:,.2f}) es mayor a la deuda total del socio (${total_deuda:,.2f}).")
-                            else:
-                                pago_int = 0.0
-                                pago_cap = 0.0
+                    modalidad_cobro = st.selectbox(
+                        "SELECCIONE MODALIDAD DE COBRO",
+                        ["LIQUIDACIÓN TOTAL DEL CRÉDITO (CIERRE)", "ABONO PARCIAL A LA DEUDA"],
+                        key=f"mod_cobro_{p_id}"
+                    )
+                    
+                    if modalidad_cobro == "LIQUIDACIÓN TOTAL DEL CRÉDITO (CIERRE)":
+                        with st.form(f"form_liquidacion_{p_id}"):
+                            st.markdown("🔒 **Cierre de Crédito:** El capital se cobra al 100% y el interés es editable a su criterio.")
+                            col_liq1, col_liq2 = st.columns(2)
+                            with col_liq1:
+                                st.number_input(
+                                    "CAPITAL A COBRAR ($) [INAMOVIBLE]",
+                                    value=saldo_cap,
+                                    disabled=True,
+                                    key=f"cap_liq_{p_id}"
+                                )
+                            with col_liq2:
+                                interes_acordado = st.number_input(
+                                    "INTERÉS A COBRAR ($) [SUGERIDO - EDITABLE]",
+                                    min_value=0.0,
+                                    step=1.0,
+                                    value=float(round(interes_pendiente, 2)),
+                                    key=f"int_liq_{p_id}"
+                                )
+                            
+                            if st.form_submit_button("✅ LIQUIDAR Y CERRAR CRÉDITO DEFINITIVAMENTE", type="primary", use_container_width=True):
+                                pago_cap = saldo_cap
+                                pago_int = float(interes_acordado)
+                                total_recibido = pago_cap + pago_int
                                 
-                                if float(monto_pago) <= float(interes_pendiente):
-                                    pago_int = float(monto_pago)
-                                    pago_cap = 0.0
-                                else:
-                                    pago_int = float(interes_pendiente)
-                                    pago_cap = float(monto_pago) - float(interes_pendiente)
-                                    
-                                run_query("UPDATE prestamos SET saldo_capital = saldo_capital - %s WHERE id = %s", (float(pago_cap), int(p_id)))
-                                pago_id = run_query("INSERT INTO pagos (prestamo_id, pago_capital, pago_interes, fecha) VALUES (%s,%s,%s,%s)", (int(p_id), float(pago_cap), float(pago_int), format_date(fecha_cobro)))
-                                registrar_bitacora("PAGO DE CREDITO", f"Cobro a {nombre_socio}: Capital ${pago_cap:,.2f} / Interés ${pago_int:,.2f}")
+                                run_query("UPDATE prestamos SET saldo_capital = 0.0, estado = 'PAGADO' WHERE id = %s", (int(p_id),))
+                                pago_id = run_query(
+                                    "INSERT INTO pagos (prestamo_id, pago_capital, pago_interes, fecha) VALUES (%s,%s,%s,%s)",
+                                    (int(p_id), float(pago_cap), float(pago_int), format_date(fecha_cobro))
+                                )
+                                registrar_bitacora(
+                                    "LIQUIDACION DE CREDITO",
+                                    f"Cierre total a {nombre_socio}: Capital ${pago_cap:,.2f} / Interés cobrado ${pago_int:,.2f} (Sugerido: ${interes_pendiente:,.2f})"
+                                )
                                 
-                                nuevo_saldo = run_query("SELECT saldo_capital FROM prestamos WHERE id = %s", (int(p_id),), returning=True)
-                                
-                                img_bytes = generar_voucher_imagen("VOUCHER DE PAGO", f"PG-{pago_id}", nombre_socio, cedula_socio, {
-                                    "CONCEPTO": "ABONO / PAGO DE CUOTA", 
-                                    "MONTO RECIBIDO": f"${monto_pago:,.2f}", 
-                                    "APLICADO A INTERÉS": f"${pago_int:,.2f}", 
-                                    "ABONO AL CAPITAL": f"${pago_cap:,.2f}",
-                                    "NUEVO SALDO CAPITAL": f"${float(nuevo_saldo):,.2f}"
+                                img_bytes = generar_voucher_imagen("VOUCHER DE LIQUIDACIÓN", f"PG-{pago_id}", nombre_socio, cedula_socio, {
+                                    "CONCEPTO": "LIQUIDACION TOTAL DE CREDITO",
+                                    "TOTAL RECIBIDO": f"${total_recibido:,.2f}",
+                                    "INTERÉS COBRADO": f"${pago_int:,.2f}",
+                                    "CAPITAL CANCELADO": f"${pago_cap:,.2f}",
+                                    "ESTADO DEL CREDITO": "PAGADO ($0.00)"
                                 })
                                 st.session_state['ultimo_recibo_pago'] = img_bytes
-                                st.session_state['nombre_recibo_pago'] = f"Voucher_Pago_{p_id}.png"
-                                
-                                if float(nuevo_saldo) <= 0.01: 
-                                    run_query("UPDATE prestamos SET estado = 'PAGADO' WHERE id = %s", (int(p_id),))
-                                    st.success("✅ ¡EL CRÉDITO HA SIDO LIQUIDADO EN SU TOTALIDAD!")
-                                else: 
-                                    st.success("✅ PAGO DISTRIBUIDO Y APLICADO CORRECTAMENTE.")
+                                st.session_state['nombre_recibo_pago'] = f"Voucher_Liquidacion_{p_id}.png"
+                                st.success(f"✅ ¡CRÉDITO LIQUIDADO EN SU TOTALIDAD! Total recibido: ${total_recibido:,.2f} (Capital: ${pago_cap:,.2f} + Interés: ${pago_int:,.2f}).")
+                    
+                    else:
+                        with st.form(f"form_pago_{p_id}"):
+                            st.markdown("📌 **Abono Parcial:** El sistema destinará el abono primero al interés acumulado y el sobrante directo al capital.")
+                            monto_pago = st.number_input(
+                                "MONTO DEL ABONO RECIBIDO ($)",
+                                min_value=0.01,
+                                step=10.0,
+                                value=float(total_deuda),
+                                key=f"abono_{p_id}"
+                            )
+                            
+                            if st.form_submit_button("REGISTRAR ABONO Y DISTRIBUIR AUTOMÁTICAMENTE", type="primary", use_container_width=True):
+                                if float(monto_pago) > float(total_deuda) + 0.01:
+                                    st.error(f"❌ El monto ingresado (${monto_pago:,.2f}) es mayor a la deuda total del socio (${total_deuda:,.2f}).")
+                                else:
+                                    if float(monto_pago) <= float(interes_pendiente):
+                                        pago_int = float(monto_pago)
+                                        pago_cap = 0.0
+                                    else:
+                                        pago_int = float(interes_pendiente)
+                                        pago_cap = float(monto_pago) - float(interes_pendiente)
+                                        
+                                    run_query("UPDATE prestamos SET saldo_capital = saldo_capital - %s WHERE id = %s", (float(pago_cap), int(p_id)))
+                                    pago_id = run_query(
+                                        "INSERT INTO pagos (prestamo_id, pago_capital, pago_interes, fecha) VALUES (%s,%s,%s,%s)",
+                                        (int(p_id), float(pago_cap), float(pago_int), format_date(fecha_cobro))
+                                    )
+                                    registrar_bitacora("PAGO DE CREDITO", f"Cobro a {nombre_socio}: Capital ${pago_cap:,.2f} / Interés ${pago_int:,.2f}")
+                                    
+                                    nuevo_saldo = run_query("SELECT saldo_capital FROM prestamos WHERE id = %s", (int(p_id),), returning=True)
+                                    
+                                    img_bytes = generar_voucher_imagen("VOUCHER DE PAGO", f"PG-{pago_id}", nombre_socio, cedula_socio, {
+                                        "CONCEPTO": "ABONO / PAGO DE CUOTA", 
+                                        "MONTO RECIBIDO": f"${monto_pago:,.2f}", 
+                                        "APLICADO A INTERÉS": f"${pago_int:,.2f}", 
+                                        "ABONO AL CAPITAL": f"${pago_cap:,.2f}",
+                                        "NUEVO SALDO CAPITAL": f"${float(nuevo_saldo):,.2f}"
+                                    })
+                                    st.session_state['ultimo_recibo_pago'] = img_bytes
+                                    st.session_state['nombre_recibo_pago'] = f"Voucher_Pago_{p_id}.png"
+                                    
+                                    if float(nuevo_saldo) <= 0.01: 
+                                        run_query("UPDATE prestamos SET saldo_capital = 0.0, estado = 'PAGADO' WHERE id = %s", (int(p_id),))
+                                        st.success("✅ ¡EL CRÉDITO HA SIDO LIQUIDADO EN SU TOTALIDAD!")
+                                    else: 
+                                        st.success("✅ ABONO DISTRIBUIDO Y APLICADO CORRECTAMENTE.")
                             
             if 'ultimo_recibo_pago' in st.session_state:
                 mostrar_preview_y_botones(st.session_state['ultimo_recibo_pago'], st.session_state['nombre_recibo_pago'], "cobro_cuota")
